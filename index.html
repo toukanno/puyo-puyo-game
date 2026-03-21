@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ぷよぷよ</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans',sans-serif;background:#1a0a2e;display:flex;justify-content:center;align-items:center;min-height:100vh;color:#e2e8f0}
+.wrap{display:flex;gap:20px;padding:20px;align-items:flex-start}
+canvas{border-radius:12px;border:2px solid rgba(255,255,255,.1)}
+.side{display:flex;flex-direction:column;gap:14px;min-width:110px}
+.panel{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:14px;text-align:center}
+.panel h3{font-size:11px;color:#94a3b8;letter-spacing:1px;margin-bottom:6px}
+.panel .val{font-size:22px;font-weight:800}
+.chain-popup{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);font-size:48px;font-weight:900;pointer-events:none;opacity:0;transition:all .5s;color:#fbbf24;text-shadow:0 0 20px rgba(251,191,36,.5)}
+.chain-popup.show{opacity:1;transform:translate(-50%,-70%)}
+.btn{width:100%;padding:10px;background:#8b5cf6;border:none;border-radius:10px;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+.overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.6);display:flex;justify-content:center;align-items:center;z-index:10}
+.overlay-box{background:#1e1040;border-radius:16px;padding:32px;text-align:center;border:1px solid rgba(255,255,255,.1)}
+.overlay-box h2{font-size:20px;margin-bottom:8px}
+.overlay-box p{color:#94a3b8;margin-bottom:16px;font-size:14px}
+.hidden{display:none}
+@media(max-width:480px){.wrap{flex-direction:column;align-items:center}}
+</style>
+</head>
+<body>
+<div id="overlay" class="overlay"><div class="overlay-box"><h2>ぷよぷよ</h2><p>←→: 移動 / ↑: 回転 / ↓: 落下<br>4つ以上つなげて消そう!</p><button class="btn" onclick="startGame()">スタート</button></div></div>
+<div class="wrap">
+  <canvas id="c" width="192" height="384"></canvas>
+  <div class="side">
+    <div class="panel"><h3>スコア</h3><div class="val" id="sc">0</div></div>
+    <div class="panel"><h3>連鎖</h3><div class="val" id="ch">0</div></div>
+    <div class="panel"><h3>次</h3><canvas id="nc" width="64" height="64"></canvas></div>
+    <div class="panel controls" style="font-size:11px;color:#64748b;line-height:1.8;text-align:left">←→: 移動<br>↑: 回転<br>↓: 落下</div>
+  </div>
+</div>
+<div class="chain-popup" id="chainPop"></div>
+<script>
+const COLS=6,ROWS=12,SZ=32,COLORS=['#ef4444','#22c55e','#3b82f6','#eab308','#a855f7'];
+let board,pair,nextPair,pos,rot,score,chainMax,over,paused,timer,ctx,nctx,animating;
+
+function init(){
+  board=Array.from({length:ROWS},()=>Array(COLS).fill(null));
+  score=0;chainMax=0;over=false;animating=false;
+  ctx=document.getElementById('c').getContext('2d');
+  nctx=document.getElementById('nc').getContext('2d');
+  nextPair=rndPair();spawn();updateUI();
+}
+
+function rndPair(){return[COLORS[Math.floor(Math.random()*COLORS.length)],COLORS[Math.floor(Math.random()*COLORS.length)]];}
+
+function spawn(){
+  pair=nextPair;nextPair=rndPair();pos={x:2,y:0};rot=0;
+  if(board[0][2]||board[0][3]){over=true;clearInterval(timer);
+    document.getElementById('overlay').classList.remove('hidden');
+    document.querySelector('.overlay-box h2').textContent='ゲームオーバー';
+    document.querySelector('.overlay-box p').textContent=`スコア: ${score}`;
+  }
+}
+
+function getPositions(){
+  const dx=[0,1,0,-1],dy=[-1,0,1,0];
+  return[{x:pos.x,y:pos.y},{x:pos.x+dx[rot],y:pos.y+dy[rot]}];
+}
+
+function valid(ps){return ps.every(p=>p.x>=0&&p.x<COLS&&p.y<ROWS&&(p.y<0||!board[p.y][p.x]));}
+
+function lock(){
+  const ps=getPositions();
+  ps.forEach((p,i)=>{if(p.y>=0&&p.y<ROWS)board[p.y][p.x]=pair[i];});
+  applyGravity();resolveChains();
+}
+
+function applyGravity(){
+  for(let c=0;c<COLS;c++){let empty=ROWS-1;for(let r=ROWS-1;r>=0;r--){if(board[r][c]){if(r!==empty){board[empty][c]=board[r][c];board[r][c]=null;}empty--;}}}
+}
+
+function findGroups(){
+  const visited=Array.from({length:ROWS},()=>Array(COLS).fill(false));
+  const groups=[];
+  for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
+    if(!board[r][c]||visited[r][c])continue;
+    const color=board[r][c],group=[];
+    const stack=[{r,c}];
+    while(stack.length){
+      const{r:cr,c:cc}=stack.pop();
+      if(cr<0||cr>=ROWS||cc<0||cc>=COLS||visited[cr][cc]||board[cr][cc]!==color)continue;
+      visited[cr][cc]=true;group.push({r:cr,c:cc});
+      stack.push({r:cr-1,c:cc},{r:cr+1,c:cc},{r:cr,c:cc-1},{r:cr,c:cc+1});
+    }
+    if(group.length>=4)groups.push(group);
+  }
+  return groups;
+}
+
+function resolveChains(){
+  animating=true;let chain=0;
+  function step(){
+    const groups=findGroups();
+    if(!groups.length){animating=false;chainMax=Math.max(chainMax,chain);updateUI();spawn();draw();return;}
+    chain++;
+    const bonus=chain>1?Math.pow(2,chain)*100:0;
+    groups.forEach(g=>{score+=g.length*10*(chain)+bonus;g.forEach(p=>board[p.r][p.c]=null);});
+    if(chain>1)showChain(chain);
+    applyGravity();updateUI();draw();
+    setTimeout(step,400);
+  }
+  step();
+}
+
+function showChain(n){
+  const el=document.getElementById('chainPop');
+  el.textContent=n+'連鎖!';el.classList.add('show');
+  setTimeout(()=>el.classList.remove('show'),800);
+}
+
+function tick(){if(over||animating)return;const ps=getPositions().map(p=>({x:p.x,y:p.y+1}));if(valid(ps))pos.y++;else lock();draw();}
+
+function draw(){
+  ctx.fillStyle='#1a0a2e';ctx.fillRect(0,0,192,384);
+  ctx.strokeStyle='rgba(255,255,255,.03)';
+  for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++)ctx.strokeRect(c*SZ,r*SZ,SZ,SZ);
+  board.forEach((row,r)=>row.forEach((v,c)=>{if(v)drawPuyo(ctx,c*SZ,r*SZ,v);}));
+  if(!animating&&!over){const ps=getPositions();ps.forEach((p,i)=>{if(p.y>=0)drawPuyo(ctx,p.x*SZ,p.y*SZ,pair[i]);});}
+  nctx.fillStyle='#1a0a2e';nctx.fillRect(0,0,64,64);
+  drawPuyo(nctx,16,4,nextPair[0]);drawPuyo(nctx,16,36,nextPair[1]);
+}
+
+function drawPuyo(c,x,y,color){
+  c.fillStyle=color;c.beginPath();c.arc(x+SZ/2,y+SZ/2,SZ/2-3,0,Math.PI*2);c.fill();
+  c.fillStyle='rgba(255,255,255,.3)';c.beginPath();c.arc(x+SZ/2-4,y+SZ/2-4,5,0,Math.PI*2);c.fill();
+}
+
+function updateUI(){document.getElementById('sc').textContent=score;document.getElementById('ch').textContent=chainMax;}
+
+function startGame(){document.getElementById('overlay').classList.add('hidden');init();clearInterval(timer);timer=setInterval(tick,600);draw();}
+
+document.addEventListener('keydown',e=>{
+  if(over||animating)return;
+  const ps=getPositions();
+  switch(e.key){
+    case'ArrowLeft':{const np=ps.map(p=>({x:p.x-1,y:p.y}));if(valid(np))pos.x--;break;}
+    case'ArrowRight':{const np=ps.map(p=>({x:p.x+1,y:p.y}));if(valid(np))pos.x++;break;}
+    case'ArrowDown':tick();break;
+    case'ArrowUp':{const nr=(rot+1)%4;const old=rot;rot=nr;const np=getPositions();if(!valid(np)){rot=old;}break;}
+    default:return;
+  }
+  e.preventDefault();draw();
+});
+</script>
+</body>
+</html>
